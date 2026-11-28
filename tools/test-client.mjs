@@ -201,6 +201,13 @@ try {
   eq(fp.debug, false, '跟图调试默认关闭');
   eq(fp.open, true, '首次安装默认展开图片框');
   sandbox.localStorage.removeItem('airp-comfy:float:v3');
+  // 跟随归一化：前端美化在字缝里插的排版字符必须剥掉，锚点才 indexOf 得到。
+  eq(typeof testApi.followNorm, 'function', '跟随归一化已导出，可离线测试');
+  eq(testApi.followNorm('她\u2060靠回椅背，散漫的\u00AD。'), testApi.followNorm('她靠回椅背，散漫的。'), '零宽连接符/软连字符被剥掉，不影响锚点匹配');
+  eq(testApi.followNorm('“你好，”她说\u2028。'), testApi.followNorm('"你好,"她说。'), '中文引号/逗号折叠成英文标点');
+  eq(testApi.followNorm('A B\tC'), 'abc', '空白剥掉、大写折叠小写');
+  eq(testApi.followNorm('她\ufe0f靠'), testApi.followNorm('她靠'), '变体选择符被剥掉');
+  eq(testApi.followNorm('她靠'), '她靠', '普通中文原样保留');
   testApi.saveTheme('light');
   eq(testApi.loadTheme(), 'light', '日间模式持久化');
   testApi.saveTheme('dark');
@@ -438,6 +445,11 @@ ok(/followApply/.test(SRC) && /followPercentTarget/.test(SRC) && /data-chat-turn
 ok(/followPause/.test(SRC) && /followPauseKey/.test(SRC) && /if \(followOn \|\| pointerFollow\) followPause\(\)/.test(SRC), '手动翻页后暂停跟随，滚到下一个锚点再恢复');
 ok(/anchor/.test(SRC) && /原文锚点/.test(SRC) && /sourceTurn/.test(SRC) && /getAttribute\("data-chat-turn"\)/.test(SRC), '工作台有原文锚点，图片带 turn 和 anchor');
 ok(/followAnchorGroups/.test(SRC) && /followInsertTarget/.test(SRC) && /baselineDoc/.test(SRC) && /atBottom/.test(SRC) && /scrollHeight - host.scrollTop - host.clientHeight/.test(SRC), '插入点按中线计数切图，滚到底强制最后一张');
+ok(/var turnRows = \{\}/.test(SRC) && /data-chat-turn/.test(SRC) && /t\|" \+ imTurn/.test(SRC) && /via = "turnrow"/.test(SRC), '楼层虚拟化后屏幕外的行没有文本：锚点找不到的图按自己轮次行兜底定位');
+ok(/只救“有锚点却找不到”的图/.test(SRC) && /清空锚点后的按比例分配不受影响/.test(SRC), '轮次行兜底只救有锚点的图，清空锚点→按比例分配不受影响');
+ok(/via !== "turnrow" && i > old\.index/.test(SRC) && /不会出现“远处显示后一张、走近又跳回前一张”的回跳/.test(SRC), '轮次行组保持最早一张当代表，走近精切不回跳');
+ok(/t\.index === undefined \|\| t\.index === null/.test(SRC) && /把真实原因误报成「目标下标越界」/.test(SRC), 'no-target 不带 index 时如实报“锚点/轮次都没命中”，不再误报目标下标越界');
+ok(/turnrow: "轮次行兜底（楼层虚拟化）"/.test(SRC) && /var viaReason = g\.via === "turnrow" \? "turnrow" : "anchor"/.test(SRC), 'HUD 原因区分原文锚点组和轮次行兜底');
 ok(/isContinuousImage/.test(SRC) && /continuousShot/.test(SRC) && /variants/.test(SRC) && /start \+ step \* \(k \+ 1\)/.test(SRC), '连续图按段落比例拆位置，不是只留最后一张');
 ok(/if \(read\.atBottom && imgs\.length\)/.test(SRC) && /var lastIndex = imgs\.length - 1;/.test(SRC), '段落太短滚到底仍显示最后一张');
 ok(/groups\[n\]\.yDoc = groups\[n\]\.point - viewTop \+ scrollTop/.test(SRC) && /read\.host\.clientWidth/.test(SRC), '锚点文档坐标减去会话区 top，菜单栏 / 全屏切换不再产生固定偏移');
