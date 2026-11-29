@@ -6,10 +6,14 @@
   - 根因有三层：
     1. **前端美化把正文包进了同源 `srcdoc` `<iframe>`**（最核心原因）：
        卡片的 `regex_scripts` 把 `[system]` / `[output]` / `[旁白]` / `~~…~~` 替换成带样式的
-       `<div>` / `<del>`，dsh-tavern 的 `projectDisplayParts` 检测到含属性的原始 HTML（且 `<del>`
-       不在行内白名单、或未开 `trustedCardMode`）时，会把这些区块送进 `TavernMessageFrame`
-       （即 `iframe.dsh-tavern-message-frame[srcdoc]`）渲染。外层主文档的 `document.createTreeWalker(row)`
-       根本走不进 `<iframe>` 内部文档，所以美化块里的文字全部搜不到！
+       `<div>` / `<del>`。dsh-tavern 的 `renderTavernProjection` 会把「含属性的原始 HTML」交给
+       `parseTavernInlineFragment` 尝试内联渲染，但它的标签白名单里**没有 `<del>` / `<ins>`**；
+       只要这段美化 HTML 里出现过一处 `~~删除线~~`（这张卡的铁律几乎每轮都用），
+       解析就会返回 null，**整段**（含所有 `[旁白]` / `[output]` 正文）回退到 `TavernMessageFrame`，
+       也就是 `iframe.dsh-tavern-message-frame[srcdoc]`。主文档的 `document.createTreeWalker(row)`
+       走不进 `<iframe>` 内部文档，所以美化块里的文字全部搜不到 —— 这就是「正文中间的字识别不到、
+       只有滚到最底部才切最后一张」的原因。`trustedCardMode` 在 dsh-tavern 里是硬编码 `true`，
+       这些 iframe 不带 `sandbox`，**同源、`contentDocument` 可读**，所以可以穿透索引。
     2. **楼层虚拟化 + 同轮多图兜底合并**：dsh-tavern 屏幕外楼层只剩无文本空楼层，或者 iframe
        尚未挂载完时，同一轮的 2~3 张图全部退回「轮次行兜底（`turnrow`）」。如果把同轮多张图的
        `yDoc` 都压在轮次底边一个点上，前几张图在中间滚动时永远切不到，只能等滚到底部触发
