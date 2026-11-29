@@ -446,6 +446,8 @@ ok(/followPause/.test(SRC) && /followPauseKey/.test(SRC) && /if \(followOn \|\| 
 ok(/anchor/.test(SRC) && /原文锚点/.test(SRC) && /sourceTurn/.test(SRC) && /getAttribute\("data-chat-turn"\)/.test(SRC), '工作台有原文锚点，图片带 turn 和 anchor');
 ok(/followAnchorGroups/.test(SRC) && /followInsertTarget/.test(SRC) && /baselineDoc/.test(SRC) && /atBottom/.test(SRC) && /scrollHeight - host.scrollTop - host.clientHeight/.test(SRC), '插入点按中线计数切图，滚到底强制最后一张');
 ok(/var turnRows = \{\}/.test(SRC) && /data-chat-turn/.test(SRC) && /t\|" \+ imTurn/.test(SRC) && /via = "turnrow"/.test(SRC), '楼层虚拟化后屏幕外的行没有文本：锚点找不到的图按自己轮次行兜底定位');
+ok(/followRowsSig/.test(SRC) && /contentDocument/.test(SRC) && /followFrameRectToHost/.test(SRC) && /dsh-tavern-frame-height/.test(SRC), '前端美化把正文包进同源 srcdoc iframe 时，穿透 iframe 搜文本并把内部坐标换算回主视口');
+ok(/var isTurnRowMulti = mg\.via === "turnrow" && vars\.length > 1/.test(SRC) && /Math\.max\(prevEnd, mg\.topDoc\)/.test(SRC), '同一轮多张图走轮次行兜底时按该轮高度等分拆出每张图的位置，不会卡到最后一张');
 ok(/只救“有锚点却找不到”的图/.test(SRC) && /清空锚点后的按比例分配不受影响/.test(SRC), '轮次行兜底只救有锚点的图，清空锚点→按比例分配不受影响');
 ok(/via !== "turnrow" && i > old\.index/.test(SRC) && /不会出现“远处显示后一张、走近又跳回前一张”的回跳/.test(SRC), '轮次行组保持最早一张当代表，走近精切不回跳');
 ok(/t\.index === undefined \|\| t\.index === null/.test(SRC) && /把真实原因误报成「目标下标越界」/.test(SRC), 'no-target 不带 index 时如实报“锚点/轮次都没命中”，不再误报目标下标越界');
