@@ -1,5 +1,26 @@
 # 更新记录
 
+## 0.2.17
+
+- **适配 DSH 0.3.0-rc.4（桌面版 44.11.5，2026-12-17 更新）**。
+  - 唯一改动是 `engines.dsh`：从 `>=0.2.0 <0.3.0-0` 放宽到 `>=0.2.0-0 <0.4.0-0`。
+    之前的范围把 0.3.0-rc.4 判成 `incompatible-version`，整个 bundle 被拒（Host / Client 都不加载），
+    界面上看起来就是“这个插件失效了”。0.2.x 仍兼容。
+  - 逐项核对过 0.3.0-rc.4 仍沿用的接口（无逻辑改动）：
+    `sessionController` 的 `list / resolveAgent / prompt / events / projections / cancel` 签名与
+    `{records:[{type:'event',event}], hasMore, cursor}` 形状不变；`session/event` 仍是
+    `(session, event)`、payload 仍在 `event.data`（`payloadOf()` 早已处理）；`agent/pre-step`
+    瀑布与 `decision.messages` 不变；`webServer.register({kind:'prefix', path, handler})` 仍在
+    （默认 `auth:'required'`，同源页面带 cookie 正常）；客户端
+    `sidebar.right.pane.tab(.title)` / `shell.overlay` / `conversation.input.dock` 槽位、
+    `sidebarRightTabs.register` 字段、session 槽的 `inject(sessionId)` 约定、
+    `window.__ModuleLoader__.load({id, factory})`、Cordis 4.2.1 的 `ctx.get/inject/on/effect`
+    都还在。`useRef()` 无参调用（React 19 不再允许）本插件没有。
+  - 参考的升级指引：v0.2.1-alpha.3 `plugin-engines-dsh`（engines.dsh 优先）、
+    v0.2.2-rc.2 `client-module-metadata` / `connection-page-peer`、
+    v0.2.3-alpha.2 `client-packages-dynamic-plugins` / `react-19-client-runtime`；
+    其余条目涉及的表面本插件没用到或不受影响。
+
 ## 0.2.16
 
 - **修复：新版 dsh-tavern 界面里「前端美化（regex_scripts HTML 包装）」聊天滚动不自动切图 / 只有滚到底才切最后一张**。

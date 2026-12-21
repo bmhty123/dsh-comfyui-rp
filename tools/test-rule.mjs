@@ -228,6 +228,7 @@ section('发布一致性');
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 eq(pkg.version, VERSION, 'package.json 与 lib/meta.js 的版本号一致');
 ok(pkg.private !== true, 'package.json 没有 private（否则发不了 npm）');
+ok(pkg.engines && pkg.engines.dsh === '>=0.2.0-0 <0.4.0-0', 'engines.dsh 覆盖 0.3.0-rc.4（0.2.x 到 0.3.x 都允许加载）');
 ok(Array.isArray(pkg.files) && pkg.files.includes('lib') && pkg.files.includes('cordis.patch.yml'), 'files 里带了 lib 和 cordis.patch.yml');
 ok(pkg.dsh && pkg.dsh.bundle && pkg.dsh.bundle.patch === './cordis.patch.yml', 'dsh.bundle.patch 指向 cordis.patch.yml');
 ok(pkg.dsh && pkg.dsh.client && Array.isArray(pkg.dsh.client.inject) && pkg.dsh.client.inject.length > 0, 'dsh.client.inject 声明了席位包');
