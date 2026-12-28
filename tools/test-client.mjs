@@ -988,7 +988,7 @@ section('概览 / 工作台 / 设置');
   const deliveryCard = collect(dash).find((n) => n.props?.title === '投递');
   ok(deliveryCard?.children?.[0] === bodyField, '正文框在附加消息上方');
   const rows = byClass(dash, 'ac-basicrow');
-  eq(rows.length, 5, '基础信息 5 行都可点击');
+  eq(rows.length, 6, '基础信息 6 行都可点击（多了出图模式）');
   const rowKids = rows[0].children || [];
   eq(rowKids[2]?.props?.className, 'ac-basicgo', '小字提示在右向三角左边');
   eq(rowKids[3]?.props?.className, 'ac-basicarrow', '右向三角在最右');
@@ -1001,7 +1001,7 @@ section('概览 / 工作台 / 设置');
   ok(byClass(dash, 'ac-deliverytoggles').length === 1 && !textOf(dash).includes('并非本会话'), '自动开关在按钮右侧，删掉并非本会话小字');
   rows[0].props.onClick();
   eq(pages[0], 'workbench', '点当前会话跳到工作台');
-  rows[3].props.onClick();
+  rows.find((r) => textOf(r).includes('打开工作流')).props.onClick();
   eq(pages[1], 'workflows', '点工作流跳到工作流页');
 
   const wfManual = Object.assign({}, fakeState, {
@@ -1215,6 +1215,56 @@ ok(/function sessionOptionLabel\(session, counts\)/.test(SRC), '会话下拉的�
 ok(/bodyMeta\.opening/.test(SRC) && /人物卡开场（最新一条助手消息就是会话第一条）/.test(SRC), '概览正文框只有开场时给出提示');
 ok(/opening: !!\(r && r\.opening\)/.test(SRC), '正文预览把「只有开场」带进 bodyMeta');
 ok(/firstText: info\.firstText/.test(API_SRC) === false, '（host 字段在 session.js，不在 api.js）');
+
+section('排戏台模式界面');
+{
+  const stageState = Object.assign({}, fakeState, {
+    config: Object.assign({}, fakeState.config, {
+      generation: Object.assign({}, fakeState.config.generation, { mode: 'animastage' }),
+      stage: { baseUrl: 'http://127.0.0.1:8196', hasToken: true, token: '', timeoutMs: 1200000, pollIntervalMs: 1000 },
+    }),
+    stageQueue: {
+      mode: 'animastage', active: { jobId: 'job_stage', index: 0, number: 1, total: 2, phase: 'running' },
+      waitingJobs: 1, waitingFrames: 1,
+    },
+  });
+  const stageJob = Object.assign({}, job, {
+    id: 'job_stage', backend: 'animastage', status: 'running', stageWaiting: false,
+    stageFrames: [{ index: 0, status: 'running' }, { index: 1, status: 'queued' }],
+  });
+  const stageDash = renderPage('DashboardPage(stage)', T.DashboardPage, {
+    state: stageState, jobs: [stageJob], images: job.images, liveJob: stageJob, api: apiStub,
+    refresh: noop, toast: noop, saveConfig: () => Promise.resolve(), setPage: noop, onView: noop,
+  });
+  const sdt = textOf(stageDash);
+  ok(sdt.includes('排戏台 · 画面 JSON') && sdt.includes('画面导演来源'), '排戏台模式概览显示对应出图模式和来源称呼');
+  ok(sdt.includes('当前第 1/2 张（生成中）') && sdt.includes('后面排队 1 轮 / 1 帧'), '排戏台队列状态显示当前帧和等待数量');
+  const waitingStage = Object.assign({}, stageJob, {
+    status: 'prompt_ready', stageWaiting: true,
+    stageFrames: [{ index: 0, status: 'queued' }],
+  });
+  const stageWaitingDash = renderPage('DashboardPage(stage waiting)', T.DashboardPage, {
+    state: Object.assign({}, stageState, { stageQueue: { mode: 'animastage', active: null, waitingJobs: 0, waitingFrames: 0 } }),
+    jobs: [waitingStage], images: job.images, liveJob: waitingStage, api: apiStub,
+    refresh: noop, toast: noop, saveConfig: () => Promise.resolve(), setPage: noop, onView: noop,
+  });
+  const swt = textOf(stageWaitingDash);
+  ok(swt.includes('排戏台等待发送') && swt.includes('发去排戏台出图'), '自动出图关闭时概览有手动发送排戏台按钮');
+  const stageWb = renderPage('WorkbenchPage(stage)', T.WorkbenchPage, {
+    state: stageState, jobs: [stageJob], images: job.images, liveJob: stageJob, api: apiStub,
+    refresh: noop, toast: noop, saveConfig: () => Promise.resolve(), onView: noop, sessionId: 's1', setPage: noop,
+  });
+  const swbt = textOf(stageWb);
+  ok(swbt.includes('当前是排戏台模式') && !swbt.includes('生成图片'), '排戏台模式工作台不展示提示词编辑 / 生成按钮，给出模式说明');
+  const stageConn = renderPage('ConnectionsPage(stage)', T.ConnectionsPage, {
+    state: stageState, api: apiStub, toast: noop, refresh: noop, saveConfig: () => Promise.resolve(),
+  });
+  const sct = textOf(stageConn);
+  ok(sct.includes('出图模式') && sct.includes('排戏台地址（仅本机）') && sct.includes('测试联动'), '设置页有排戏台模式、地址和联动测试');
+  ok(sct.includes('已保存（不回显）') && !sct.includes('stage-secret'), '设置页不回显已保存的排戏台临时令牌');
+  ok(sct.includes('每轮最多几张'), '排戏台模式下复用并改名张数设置');
+  ok(/api\.resumeStage\(/.test(SRC) && /api\.stageTest\(/.test(SRC) && /["']\/stage-run["']/.test(SRC) && /["']stage\/test["']/.test(SRC), '客户端封装了排戏台发送和联动测试接口');
+}
 
 section('事件流共用');
 ok((SRC.match(/new EventSource\(/g) || []).length === 1, '整个客户端只建一条 EventSource');

@@ -121,6 +121,88 @@ function startFakeComfy() {
   });
 }
 
+/* ----------------------------- 假排戏台 ----------------------------- */
+function startFakeStage() {
+  let seq = 0;
+  let hold = false;
+  let activeTaskId = '';
+  const tasks = new Map();
+  const requests = [];
+  const busyViolations = [];
+  const seenIds = new Set();
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://x');
+    const send = (status, data) => {
+      const body = Buffer.from(JSON.stringify(data));
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': body.length });
+      res.end(body);
+    };
+    if (req.method === 'POST' && url.pathname === '/api/ai/command') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch { return send(400, { error: '无效 JSON' }); }
+        if (req.headers.authorization !== 'Bearer stage-secret') return send(400, { error: '联动令牌无效' });
+        if (body.op === 'menu') {
+          return send(200, { ok: true, menu: { current: ['a'], characters: { a: '甲', b: '乙' }, scenes: { s: '客厅' } } });
+        }
+        if (body.op !== 'run') return send(400, { error: '未知操作' });
+        if (activeTaskId) {
+          busyViolations.push(String(body.id || ''));
+          return send(400, { error: '正在生成，暂时不能切换画面' });
+        }
+        if (!body.id || seenIds.has(body.id)) return send(400, { error: '本次会话已受理过该 id，请勿重复提交' });
+        if (!body.payload || body.payload.draw !== true) return send(400, { error: '自动出图需要 draw:true' });
+        seenIds.add(body.id);
+        seq += 1;
+        const id = `stage-task-${seq}`;
+        activeTaskId = id;
+        requests.push({ id: body.id, payload: body.payload, at: Date.now() });
+        tasks.set(id, { done: false, polls: 0 });
+        const cast = Array.isArray(body.payload.cast) ? body.payload.cast : [];
+        return send(200, {
+          ok: true,
+          summary: { cast: cast.map((name) => ({ name })), actions: body.payload.actions || [], scene: body.payload.scene || '' },
+          budget: { counts: { main: 12 }, limit: 512, exceeded: [] },
+          task: { id, seed: 1000 + seq, job: `/api/job/${id}`, picture: `/api/picture/${id}` },
+        });
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/api/job/')) {
+      const id = decodeURIComponent(url.pathname.slice('/api/job/'.length));
+      const task = tasks.get(id);
+      if (!task) return send(400, { error: '当前排戏台没有这条任务记录。' });
+      if (hold || task.polls > 0) {
+        if (!hold) task.polls -= 1;
+        return send(200, { state: 'running' });
+      }
+      task.done = true;
+      if (activeTaskId === id) activeTaskId = '';
+      return send(200, { state: 'done' });
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/api/picture/')) {
+      const id = decodeURIComponent(url.pathname.slice('/api/picture/'.length));
+      const task = tasks.get(id);
+      if (!task || !task.done) return send(400, { error: '还没有图片' });
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': PNG.length });
+      res.end(PNG);
+      return;
+    }
+    return send(404, { error: 'not found' });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      server,
+      baseUrl: `http://127.0.0.1:${server.address().port}`,
+      requests, busyViolations,
+      setHold: (value) => { hold = !!value; },
+      active: () => activeTaskId,
+    }));
+  });
+}
+
 /* --------------------------- 假 DSH 会话控制器 --------------------------- */
 function createFakeCtx() {
   const listeners = new Set();
@@ -320,7 +402,7 @@ async function main() {
     images: [{ id: 'img_legacy_reparse' }], createdAt: '2026-01-01T00:00:00.000Z',
   }]));
 
-  const dispose = apply(ctx, { dataDir });
+  let dispose = apply(ctx, { dataDir });
   ok(typeof dispose === 'function', 'apply 返回 disposer');
   ok(!!webServer.route, 'webServer 路由已注册');
   eq(webServer.route.path, ROUTE_PATH, '路由前缀正确');
@@ -2162,6 +2244,223 @@ async function main() {
     const st = await j('GET', '/api/state');
     ok(st.data.jobs.some((x) => x.internal === true), '黑图测试：补图任务仍在状态列表里（复检要用）');
     ok(st.data.jobs[0] && st.data.jobs[0].internal !== true, '黑图测试：正常任务排在补图任务前面');
+  }
+
+  section('排戏台模式：多画面 JSON → 全局串行队列 → 取图归档');
+  {
+    const stage = await startFakeStage();
+    const waitFor = async (fn, label, ms = 15000) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        if (await fn()) return true;
+        await sleep(60);
+      }
+      throw new Error(`等待超时：${label}`);
+    };
+    const stageBlock = (obj) => `<anima>${JSON.stringify(obj)}</anima>`;
+    try {
+      await j('PUT', '/api/config', {
+        generation: { mode: 'animastage' },
+        stage: { baseUrl: stage.baseUrl, token: 'stage-secret', pollIntervalMs: 250, timeoutMs: 60000 },
+        capture: { autoForward: false, autoGenerate: true, extraMessage: '【导演偏好】多画一点表情变化', extraPosition: 'bottom' },
+        target: { mode: 'local', sessionId: 's-target', title: '桥会话' },
+      });
+      const cfgNow = await j('GET', '/api/config');
+      eq(cfgNow.data.config.generation.mode, 'animastage', '配置能切到排戏台模式');
+      eq(cfgNow.data.config.stage.token, '', '排戏台临时令牌不回传前端');
+      eq(cfgNow.data.config.stage.hasToken, true, '只回传 hasToken 标记');
+      const probe = await j('POST', '/api/stage/test', {});
+      eq(probe.status, 200, '测试联动走 menu 指令');
+      eq(probe.data.characters, 2, '测试联动返回角色数');
+
+      const replyTwo = [
+        '先排这一场：',
+        '<anima>\n' + JSON.stringify({
+          v: 1, draw: true, cast: ['美咲', '夏月'], actions: ['递饮料'], from: '美咲',
+          face: { 美咲: '开朗', 夏月: '害羞' }, scene: '客厅', frame: '大腿以上',
+        }) + '\n</anima>',
+        '再看下一幕：',
+        '<anima>' + JSON.stringify({ v: 1, draw: true, update: { 夏月: { expression: '浅笑' } } }) + '</anima>',
+      ].join('\n');
+      setReplyText(replyTwo);
+      stage.setHold(true);
+      const baseReq = {
+        ownerSessionId: 's-stage', ownerSessionTitle: '排戏台测试', sourceTurn: 7,
+        text: '美咲从冰箱拿出汽水递给夏月，夏月害羞地接过。', autoGenerate: true,
+      };
+      const f1 = await j('POST', '/api/forward', baseReq);
+      eq(f1.status, 200, '排戏台模式仍走原有正文投递入口');
+      const job1Id = f1.data.job.id;
+      await waitFor(() => stage.requests.length === 1 && stage.active(), '第一个画面已提交排戏台');
+      eq(stage.requests[0].payload.cast[0], '美咲', '第一个 <anima> 原样转为排戏台 payload');
+      eq(stage.requests[0].payload.actions[0], '递饮料', 'payload 动作没被提示词解析器改坏');
+      eq(stage.requests[0].id, `airp-${job1Id}-f1`, '请求 id 由任务 + 帧序号生成');
+      const full1 = await j('GET', `/api/jobs/${job1Id}`);
+      ok(String(full1.data.job.outgoingText).includes('<anima>')
+        && String(full1.data.job.outgoingText).includes('draw'), '发给导演的基础消息改为要求 <anima> 画面块');
+      ok(!String(full1.data.job.outgoingText).includes('套提示词'), '排戏台模式不发送旧的提示词基础消息');
+      ok(String(full1.data.job.outgoingText).includes('多画一点表情变化'), '附加消息仍然带着');
+      ok(String(full1.data.job.outgoingText).indexOf('【正文】') < String(full1.data.job.outgoingText).indexOf('多画一点表情变化'),
+        '附加消息按底部位置放在正文后');
+      eq(full1.data.job.backend, 'animastage', '任务在建立时记住排戏台后端');
+      ok(Array.isArray(full1.data.job.stageFrames) && full1.data.job.stageFrames.length === 2, '两个 <anima> 块拆成两帧');
+      const st1 = await j('GET', '/api/state');
+      eq(st1.data.stageQueue.active?.jobId, job1Id, 'state 带排戏台队列当前任务');
+      eq(st1.data.stageQueue.active?.total, 2, '当前任务共两帧');
+      eq(st1.data.stageQueue.active?.number, 1, '当前正在第一帧');
+
+      setReplyText('<anima>' + JSON.stringify({
+        v: 1, draw: true, cast: ['林雪'], actions: [], scene: '走廊', size: '1024x1024',
+      }) + '</anima>');
+      const f2 = await j('POST', '/api/forward', { ...baseReq, text: '林雪走过走廊。', sourceTurn: 8 });
+      await waitFor(async () => {
+        const rr = await j('GET', `/api/jobs/${f2.data.job.id}`);
+        return rr.data.job.stageFrames && rr.data.job.stageFrames.length === 1;
+      }, '第二个任务已解析并入队');
+      const queued2 = await j('GET', `/api/jobs/${f2.data.job.id}`);
+      eq(queued2.data.job.status, 'queued', '排戏台忙碌时新任务留在排队状态');
+      eq(queued2.data.job.images.length, 0, '排队期间尚未出图');
+      await sleep(500);
+      eq(stage.requests.length, 1, '第一张没完成前，第二个任务的画面不会提交');
+      eq(stage.busyViolations.length, 0, '没有并发打到排戏台');
+
+      stage.setHold(false);
+      const done1 = await waitJob(job1Id, 30000);
+      eq(done1.status, 'done', '第一个排戏台任务完成', done1.error || '');
+      eq(done1.images.length, 2, '第一轮两张图都归档');
+      ok(done1.stageFrames.every((f) => f.status === 'done'), '两个帧都完成');
+      await waitFor(() => stage.requests.length === 3, '第一轮完成后，排队任务的画面开始提交');
+      eq(stage.requests.length, 3, '两轮共三帧依次提交');
+      eq(new Set(stage.requests.map((r) => r.id)).size, 3, '三次 run 的请求 id 都不同');
+      eq(stage.requests[1].id, `airp-${job1Id}-f2`, '同轮第二帧按顺序发送');
+      eq(stage.requests[1].payload.update['夏月'].expression, '浅笑', '第二帧的相对更新原样送到排戏台');
+      eq(stage.requests[2].payload.cast[0], '林雪', '第二轮在第一轮完成后才发送');
+      eq(stage.busyViolations.length, 0, '全流程串行，排戏台一次只收到一条 run');
+      ok(done1.images.every((im) => im.path && fs.existsSync(im.path) && fs.readFileSync(im.path).equals(PNG)),
+        '排戏台返回的 PNG 写进了本会话目录');
+      ok(String(done1.images[0].title).includes('美咲') && String(done1.images[0].title).includes('递饮料'),
+        '图片标题取排戏台 summary');
+      eq(done1.images[0].turn, 7, '图片保留来源回合');
+      const done2 = await waitJob(f2.data.job.id, 30000);
+      eq(done2.status, 'done', '排队中的第二个任务也完成', done2.error || '');
+      eq(done2.images.length, 1, '第二个任务出一张');
+      const imgs = await j('GET', '/api/images?page=1&size=24&sessionId=s-stage&check=0');
+      eq(imgs.data.total, 3, '三张图都进了 s-stage 的图库');
+      const st2 = await j('GET', '/api/state');
+      eq(st2.data.stageQueue.active, null, '队列清空后 active 为空');
+      eq(st2.data.stageQueue.waitingJobs, 0, '没有遗留排队任务');
+
+      const beforeBad = stage.requests.length;
+      setReplyText('这一轮只解释，没有画面块。');
+      const bad = await j('POST', '/api/forward', { ...baseReq, text: '错误回复测试。' });
+      const badJob = await waitJob(bad.data.job.id);
+      eq(badJob.status, 'error', '没有 <anima> 的回复判错');
+      ok(/没有找到 <anima>/.test(badJob.error || ''), '错误说明指出缺少画面块');
+      eq(stage.requests.length, beforeBad, '没有画面块就不会调排戏台');
+
+      setReplyText('<anima>' + JSON.stringify({
+        v: 1, draw: true, cast: ['夏月'], actions: [], scene: '卧室',
+      }) + '</anima>');
+      const manual = await j('POST', '/api/forward', { ...baseReq, text: '手动发送测试。', autoGenerate: false });
+      await waitFor(async () => {
+        const rr = await j('GET', `/api/jobs/${manual.data.job.id}`);
+        return rr.data.job.status === 'prompt_ready' && rr.data.job.stageFrames.length === 1;
+      }, '关闭自动出图时停在等待发送');
+      const mj = await j('GET', `/api/jobs/${manual.data.job.id}`);
+      eq(mj.data.job.stageFrames[0].status, 'queued', '等待手动发送时帧保持 queued');
+      eq(stage.requests.length, beforeBad, '等待发送时不会调排戏台');
+      const started = await j('POST', `/api/jobs/${manual.data.job.id}/stage-run`, {});
+      eq(started.status, 200, '手动发去排戏台接口可用');
+      const mDone = await waitJob(manual.data.job.id, 30000);
+      eq(mDone.status, 'done', '手动发送后完成', mDone.error || '');
+      eq(mDone.images.length, 1, '手动发送也归档图片');
+      eq(stage.requests.length, beforeBad + 1, '手动发送只提交一次');
+
+      const blocked = await j('POST', '/api/generate', { sets: [{ positive: 'x' }] });
+      eq(blocked.status, 400, '排戏台模式拒绝提示词工作台直接出图');
+      eq(blocked.data.code, 'stage-mode', '错误码标明当前模式');
+      const regenBlocked = await j('POST', '/api/regenerate', { imageId: mDone.images[0].id, mode: 'single' });
+      eq(regenBlocked.status, 400, '排戏台模式暂不提供提示词重新生成');
+
+      // 持久化恢复：第一轮第一帧还在排戏台生成、第二轮已在插件队列里，模拟 DSH 重启。
+      stage.setHold(true);
+      setReplyText(stageBlock({
+        v: 1, draw: true, cast: ['美咲'], actions: [], scene: '客厅',
+      }) + '\n' + stageBlock({
+        v: 1, draw: true, update: { 美咲: { expression: '浅笑' } },
+      }));
+      const requestsBeforeRestart = stage.requests.length;
+      const restartA = await j('POST', '/api/forward', {
+        ...baseReq, text: '重启恢复测试：第一轮。', sourceTurn: 21,
+      });
+      const restartAId = restartA.data.job.id;
+      await waitFor(() => stage.requests.length === requestsBeforeRestart + 1 && stage.active(), '重启前第一帧已被排戏台受理');
+      setReplyText(stageBlock({ v: 1, draw: true, cast: ['林雪'], actions: [], scene: '走廊' }));
+      const restartB = await j('POST', '/api/forward', {
+        ...baseReq, text: '重启恢复测试：排队的第二轮。', sourceTurn: 22,
+      });
+      await waitFor(async () => {
+        const rr = await j('GET', `/api/jobs/${restartB.data.job.id}`);
+        return rr.data.job.stageFrames.length === 1 && rr.data.job.status === 'queued';
+      }, '重启前第二轮已在队列里等待');
+      eq(stage.requests.length, requestsBeforeRestart + 1, '重启前排队任务没有被提交');
+      dispose();
+      await sleep(180);
+      dispose = apply(ctx, { dataDir });
+      await sleep(500);
+      eq(stage.requests.length, requestsBeforeRestart + 1, '重启恢复不会重发已受理的第一帧');
+      const recovering = await j('GET', `/api/jobs/${restartAId}`);
+      ok(recovering.status === 200 && recovering.data.job.status === 'running', '重启后原任务仍处于进行中（不是被启动清扫作废）');
+      eq(recovering.data.job.stageFrames[0].status, 'running', '已拿到 task 的帧保存了续查状态');
+      stage.setHold(false);
+      const recoveredA = await waitJob(restartAId, 40000);
+      eq(recoveredA.status, 'done', '重启后任务 A 续完两帧', recoveredA.error || '');
+      eq(recoveredA.images.length, 2, '重启后续跑仍归档两张，不重复、不丢');
+      ok(recoveredA.stageFrames.every((f) => f.status === 'done'), '重启后任务 A 两帧完成');
+      const recoveredB = await waitJob(restartB.data.job.id, 40000);
+      eq(recoveredB.status, 'done', '重启前排队任务 B 之后也完成', recoveredB.error || '');
+      eq(recoveredB.images.length, 1, '排队任务 B 出一张');
+      eq(stage.requests.length, requestsBeforeRestart + 3, '重启后只续跑 A 的第二帧 + B 的第一帧，没重发已受理帧');
+      eq(stage.requests[requestsBeforeRestart + 1].id, `airp-${restartAId}-f2`, '恢复后按原帧序继续');
+      eq(stage.requests[requestsBeforeRestart + 2].payload.cast[0], '林雪', '恢复后原排队任务接在后面');
+      eq(stage.busyViolations.length, 0, '重启恢复也没有撞上排戏台忙碌');
+
+      // 终止语义：排戏台没有取消已提交任务的接口，当前这张完成后仍保留，未发送的帧立即取消。
+      stage.setHold(true);
+      setReplyText([
+        stageBlock({ v: 1, draw: true, cast: ['美咲'], actions: [], scene: '客厅' }),
+        stageBlock({ v: 1, draw: true, update: { 美咲: { expression: '浅笑' } } }),
+        stageBlock({ v: 1, draw: true, update: { 美咲: { expression: '开心' } } }),
+      ].join('\n'));
+      const beforeCancel = stage.requests.length;
+      const cancelReq = await j('POST', '/api/forward', { ...baseReq, text: '取消测试正文。', sourceTurn: 23 });
+      const cancelId = cancelReq.data.job.id;
+      await waitFor(() => stage.requests.length === beforeCancel + 1 && stage.active(), '取消测试的第一帧已提交');
+      const abortRes = await j('POST', `/api/jobs/${cancelId}/abort`, {});
+      eq(abortRes.status, 200, '终止接口返回 200');
+      eq(abortRes.data.job.stageCancelRequested, true, '运行中的排戏台任务标出终止请求');
+      const midCancel = await j('GET', `/api/jobs/${cancelId}`);
+      eq(midCancel.data.job.status, 'running', '已提交的那张不被打断，仍等待排戏台');
+      eq(midCancel.data.job.stageFrames[1].status, 'cancelled', '尚未发送的后续帧立即取消');
+      eq(midCancel.data.job.stageFrames[2].status, 'cancelled', '再后面的帧也取消');
+      stage.setHold(false);
+      const cancelled = await waitJob(cancelId, 30000);
+      eq(cancelled.status, 'cancelled', '当前张完成后任务标为已取消');
+      eq(cancelled.images.length, 1, '已提交的那张仍归档保留');
+      eq(stage.requests.length, beforeCancel + 1, '取消后未发送的帧没有再打排戏台');
+      setReplyText(stageBlock({ v: 1, draw: true, cast: ['美咲'], actions: [], scene: '客厅' }));
+      const afterCancel = await j('POST', '/api/forward', { ...baseReq, text: '取消测试之后的下一轮。', sourceTurn: 24 });
+      const afterCancelDone = await waitJob(afterCancel.data.job.id, 30000);
+      eq(afterCancelDone.status, 'done', '取消后队列继续处理下一轮', afterCancelDone.error || '');
+      eq(stage.requests.length, beforeCancel + 2, '下一轮正常提交一次');
+      eq(stage.busyViolations.length, 0, '取消后下一轮没有撞上排戏台忙碌');
+    } finally {
+      stage.server.close();
+      await j('PUT', '/api/config', {
+        generation: { mode: 'prompt' },
+        capture: { extraMessage: '' },
+      }).catch(() => {});
+    }
   }
 
   section('清理');
